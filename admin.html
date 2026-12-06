@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -283,31 +282,7 @@ th { background: #f1f5f9; }
   }
 }
 
-/* Step 39C - Private Member Photo */
-
-.member-photo-section {
-  text-align: center;
-  margin-bottom: 22px;
-}
-
-.member-photo {
-  width: 130px;
-  height: 160px;
-  object-fit: contain;
-  background: #f8fafc;
-  border: 2px solid #c89c45;
-  border-radius: 8px;
-  padding: 4px;
-}
-
-.member-photo-status {
-  font-size: 13px;
-  color: #64748b;
-  margin-top: 8px;
-}
-
-    
-  </style>
+</style>
 </head>
 <body>
 
@@ -361,6 +336,8 @@ th { background: #f1f5f9; }
 
   <div class="table-container">
     <h2>Membership Records</h2>
+    <button id="exportMembersBtn" type="button" style="background:#167747;width:auto;margin:0 0 8px;padding:12px 20px;max-width:100%">Download All Members (Excel)</button>
+    <p id="exportMessage" role="status" aria-live="polite"></p>
 
     <div class="member-filters">
   <input
@@ -434,6 +411,7 @@ th { background: #f1f5f9; }
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script>
   const SUPABASE_URL =
     "https://iwlfhyadwukeyqskfjoq.supabase.co";
@@ -599,6 +577,68 @@ document.getElementById("statusFilter")
   .addEventListener("change", filterMembershipApplications);
 
   
+// Export only membership fields, using the existing authenticated client and RLS.
+async function exportAllMembers() {
+  const button = document.getElementById("exportMembersBtn");
+  const message = document.getElementById("exportMessage");
+  button.disabled = true;
+  message.textContent = "Preparing Excel file...";
+  const fields = [
+    ["membership_id", "Membership ID"], ["full_name", "Full Name"],
+    ["father_or_spouse_name", "Father's / Spouse Name"],
+    ["date_of_birth", "Date of Birth"], ["gender", "Gender"],
+    ["mobile", "Mobile Number"], ["email", "Email Address"],
+    ["address", "Address"], ["district", "District"], ["state", "State"],
+    ["pincode", "PIN Code"], ["occupation", "Occupation"],
+    ["qualification", "Qualification"], ["reason_for_joining", "Reason for Joining"],
+    ["consent_given", "Consent Given"], ["application_status", "Membership Status"],
+    ["applied_at", "Registration Date"], ["approved_at", "Approval Date"]
+  ];
+  async function requireAdmin() {
+    const { data, error } = await db.rpc("is_super_admin");
+    if (error || data !== true) throw new Error("Super Admin permission required.");
+  }
+  try {
+    await requireAdmin();
+    if (!window.XLSX) throw new Error("Excel library could not load. Refresh and try again.");
+    const records = [];
+    const pageSize = 500;
+    let offset = 0;
+    while (true) {
+      const { data, error } = await db.from("membership_applications")
+        .select(fields.map(f => f[0]).join(","))
+        .order("applied_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      if (!data || !data.length) break;
+      records.push(...data);
+      offset += data.length;
+      message.textContent = `Preparing ${records.length} records...`;
+    }
+    await requireAdmin();
+    if (!records.length) { message.textContent = "No membership records found."; return; }
+    const rows = [["S.No.", ...fields.map(f => f[1])]];
+    records.forEach((record, i) => rows.push([i + 1, ...fields.map(([key]) => {
+      const value = record[key];
+      return value == null ? "" : String(value);
+    })]));
+    const sheet = XLSX.utils.aoa_to_sheet(rows);
+    sheet["!autofilter"] = { ref: sheet["!ref"] };
+    sheet["!cols"] = [{wch: 8}, ...fields.map(([key, label]) => ({wch: key === "address" || key === "reason_for_joining" ? 48 : Math.max(18, label.length + 3, key.endsWith("_at") ? 34 : 0)}))];
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "All Members");
+    const date = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(book, `VOB-All-Members-${date}.xlsx`);
+    message.textContent = `Excel export prepared: ${records.length} records.`;
+  } catch (error) {
+    message.textContent = "Excel export failed: " + error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+document.getElementById("exportMembersBtn").addEventListener("click", exportAllMembers);
+
 async function loadApplications() {
   const statusMessage =
     document.getElementById("dashboardMessage");
@@ -712,51 +752,6 @@ row.appendChild(actionCell);
 }
 
 
-async function loadPrivateMemberPhoto(photoPath, section, modal, applicationId) {
-  const status = document.createElement("p");
-  status.className = "member-photo-status";
-  status.textContent = "Loading member photo...";
-  section.appendChild(status);
-
-  if (!photoPath) {
-    status.textContent = "No photograph uploaded.";
-    return;
-  }
-
-  const { data, error } = await db.storage
-    .from("member-photos")
-    .download(photoPath);
-
-  if (
-    modal.hidden ||
-    modal.dataset.applicationId !== applicationId
-  ) {
-    return;
-  }
-
-  if (error || !data) {
-    status.textContent = "Unable to load member photo.";
-    console.error("Photo download error:", error);
-    return;
-  }
-
-  const imageUrl = URL.createObjectURL(data);
-  const image = document.createElement("img");
-
-  image.className = "member-photo";
-  image.alt = "Member passport photograph";
-
-  image.onload = () => URL.revokeObjectURL(imageUrl);
-  image.onerror = () => {
-    URL.revokeObjectURL(imageUrl);
-    status.textContent = "Unable to display member photo.";
-  };
-
-  image.src = imageUrl;
-  section.insertBefore(image, status);
-  status.textContent = "Member Photograph";
-}
-
 async function viewMemberDetails(applicationId) {
   const modal = document.getElementById("memberDetailsModal");
   const content = document.getElementById("memberDetailsContent");
@@ -799,6 +794,7 @@ modal.dataset.applicationId = applicationId;
     const fieldLabels = {
       id: "Application ID",
       full_name: "Full Name",
+      father_or_spouse_name: "Father’s / Spouse Name",
       father_name: "Father's Name",
       husband_name: "Husband's Name",
       date_of_birth: "Date of Birth",
@@ -824,7 +820,8 @@ modal.dataset.applicationId = applicationId;
       "access_token",
       "refresh_token",
       "secret",
-      "secret_key"
+      "secret_key",
+      "photo_path"
     ]);
 
     const grid = document.createElement("div");
@@ -860,17 +857,7 @@ modal.dataset.applicationId = applicationId;
     if (modal.dataset.applicationId !== applicationId) return;
 
     
-const photoSection = document.createElement("div");
-photoSection.className = "member-photo-section";
-
-content.replaceChildren(photoSection, grid);
-
-await loadPrivateMemberPhoto(
-  data.photo_path,
-  photoSection,
-  modal,
-  applicationId
-);
+content.replaceChildren(grid);
 
 
   } catch (error) {
