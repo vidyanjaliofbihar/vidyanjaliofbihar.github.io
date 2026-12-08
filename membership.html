@@ -342,13 +342,18 @@
 
       <div class="grid">
         <div class="field">
-          <label for="district">District</label>
-          <input id="district" name="district" maxlength="100">
+          <label for="state">State / Union Territory <span class="required">*</span></label>
+          <select id="state" name="state" required>
+            <option value="">Loading states...</option>
+          </select>
         </div>
 
         <div class="field">
-          <label for="state">State</label>
-          <input id="state" name="state" value="Bihar" maxlength="100">
+          <label for="district">District <span class="required">*</span></label>
+          <select id="district" name="district" required>
+            <option value="">Select District</option>
+          </select>
+          <small id="districtDataMessage" role="status" aria-live="polite"></small>
         </div>
 
         <div class="field">
@@ -417,6 +422,49 @@
   // Never place a Turnstile secret or Supabase service-role key here.
   const TURNSTILE_SITE_KEY = "0x4AAAAAAGAPxqFa2X6hw39g";
   const FUNCTION_URL = "https://iwlfhyadwukeyqskfjoq.supabase.co/functions/v1/submit-membership";
+
+  // State and district dropdowns (local dataset).
+  const stateSelect = document.getElementById("state");
+  const districtSelect = document.getElementById("district");
+  const districtDataMessage = document.getElementById("districtDataMessage");
+  let stateDistrictData = new Map();
+
+  function updateDistricts() {
+    districtSelect.replaceChildren(new Option("Select District", ""));
+    for (const district of stateDistrictData.get(stateSelect.value) || []) {
+      districtSelect.add(new Option(district, district));
+    }
+    districtSelect.value = "";
+  }
+
+  stateSelect.addEventListener("change", updateDistricts);
+
+  async function initializeAddressDropdowns() {
+    try {
+      const response = await fetch("./india-states-districts.json", {cache: "no-cache"});
+      if (!response.ok) throw new Error("District data unavailable");
+      const records = await response.json();
+      if (!Array.isArray(records) || records.length !== 36 ||
+          records.some(r => typeof r.state !== "string" || !Array.isArray(r.districts) || !r.districts.length)) {
+        throw new Error("Invalid district data");
+      }
+      stateDistrictData = new Map(records.map(r => [r.state, r.districts]));
+      if (!stateDistrictData.has("Bihar") || stateDistrictData.size !== 36) throw new Error("Incomplete state data");
+      stateSelect.replaceChildren(new Option("Select State", ""));
+      for (const state of stateDistrictData.keys()) {
+        stateSelect.add(new Option(state, state, state === "Bihar", state === "Bihar"));
+      }
+      stateSelect.value = "Bihar";
+      updateDistricts();
+      districtDataMessage.textContent = "";
+    } catch (error) {
+      stateSelect.replaceChildren(new Option("Unable to load states", ""));
+      districtSelect.replaceChildren(new Option("Select District", ""));
+      districtDataMessage.textContent = "Unable to load district list. Please refresh the page and try again.";
+      console.error(error);
+    }
+  }
+  initializeAddressDropdowns();
 
   let turnstileToken = "";
   let issuedCertificate = null;
@@ -538,6 +586,8 @@ const response = await fetch(FUNCTION_URL, {
 
         
 form.reset();
+stateSelect.value = "Bihar";
+updateDistricts();
 
 turnstileToken = "";
 
